@@ -1,6 +1,6 @@
 # Политика конфиденциальности M-Link
 
-_Обновлено: 27 ноября 2026 г._ · [English version below](#m-link-privacy-policy)
+_Обновлено: 3 декабря 2026 г._ · [English version below](#m-link-privacy-policy)
 
 M-Link — это расширение для браузера и программа-помощник, которые подключают браузер к прокси-серверам пользователя. Мы не собираем и не получаем никаких данных пользователей.
 
@@ -14,6 +14,7 @@ M-Link — это расширение для браузера и програм
   - `helper.log`: технический журнал (запуск и остановка ядра, ошибки). В нём могут быть адреса серверов и последние строки сообщений ядра об ошибках.
 
 - **Текущая вкладка:** когда ты открываешь окно расширения, оно видит адрес открытой вкладки, чтобы показать переключатель «VPN / Напрямую» для этого сайта. Адрес никуда не отправляется и не сохраняется. Сохраняется только правило, если ты сам нажал переключатель.
+- **Подсказка о заблокированных сайтах** (выключена по умолчанию). Если ты её включишь, Chrome спросит разрешение видеть ошибки загрузки страниц (`webNavigation`). Расширение смотрит только, не оборвалась ли загрузка открытой страницы с ошибкой, похожей на блокировку, и показывает подсказку на этой вкладке. Адрес и ошибка хранятся в памяти браузера до закрытия вкладки и никуда не отправляются. История посещений не собирается. При выключении подсказки разрешение возвращается.
 - **Настройки WebRTC:** пока VPN включён, расширение запрещает WebRTC соединяться в обход прокси, чтобы он не раскрыл твой настоящий IP. После отключения VPN настройка возвращается к прежней.
 
 Расширение и помощник **не отправляют разработчику ничего**: ни историю посещений, ни адреса сайтов, ни подписки, ни статистику или аналитику.
@@ -52,7 +53,7 @@ M-Link — это расширение для браузера и програм
 
 # M-Link Privacy Policy
 
-_Last updated: November 27, 2026_
+_Last updated: December 3, 2026_
 
 M-Link is a browser extension and a companion helper app that connect the browser to the user's own proxy servers. We do not collect or receive any user data.
 
@@ -66,6 +67,7 @@ All data stays on the user's device:
   - `helper.log`: a technical log (core start/stop, errors). It may contain server addresses and the last lines of core error messages.
 
 - **Current tab:** when the user opens the extension window, it reads the address of the active tab to show the "VPN / Direct" switch for that site. The address is not sent anywhere and is not stored; only a rule the user creates with the switch is stored.
+- **Blocked-site hint** (off by default). If the user turns it on, Chrome asks for permission to see page loading errors (`webNavigation`). The extension only checks whether the open page failed to load with an error typical of blocking and shows a hint on that tab. The address and error are kept in browser memory until the tab is closed and are never sent anywhere. No browsing history is collected. Turning the hint off gives the permission back.
 - **WebRTC setting:** while the VPN is on, the extension stops WebRTC from connecting outside the proxy so it can't reveal the real IP. The setting is restored when the VPN is turned off.
 
 Neither the extension nor the helper sends **anything** to the developer: no browsing history, no site addresses, no subscriptions, no statistics or analytics.

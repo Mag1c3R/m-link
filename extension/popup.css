@@ -89,8 +89,7 @@ textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, m
 /* --- кнопки в шапке: тема и настройки --- */
 .top-actions { display: flex; align-items: center; gap: 2px; }
 
-/* Кнопка «Проверить обновления»: квадратная, при наведении раскрывается вправо налево,
-   а заголовок «Настройки», который занимает оставшееся место, плавно съезжает влево. */
+/* Кнопка «Проверить обновления» внизу настроек, под «Сохранить»: подальше от частых кнопок. */
 #view-settings .top .brand { flex: 1; justify-content: center; min-width: 0; }
 .upd-btn {
   display: inline-flex; align-items: center; flex: none; height: 32px; padding: 0 7px;
@@ -104,6 +103,9 @@ textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, m
 .upd-btn:hover .lbl, .upd-btn:focus-visible .lbl, .upd-btn.spin .lbl { max-width: 170px; opacity: 1; margin-left: 6px; }
 .upd-btn.spin svg { animation: spin 0.9s linear infinite; }
 .upd-btn:disabled { cursor: default; }
+.upd-btn.low .lbl { max-width: none; opacity: 1; margin-left: 6px; transition: none; }
+.upd-row { display: flex; justify-content: center; }
+.top-spacer { flex: none; width: 32px; }
 .theme-btn .t-a { font-weight: 700; font-size: 14px; line-height: 1; }
 
 /* --- уведомление о новой версии расширения --- */
@@ -180,6 +182,18 @@ textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, m
   background: var(--card); border: 1px solid var(--line); display: flex; align-items: center; gap: 8px;
 }
 .site[hidden] { display: none; }
+
+/* --- подсказка «сайт, похоже, заблокирован» --- */
+.block-hint {
+  position: relative; margin: -2px 14px 10px; padding: 10px 34px 10px 12px; border-radius: var(--radius);
+  background: color-mix(in srgb, #d97706 12%, var(--card)); border: 1px solid color-mix(in srgb, #d97706 55%, transparent);
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-size: 12.5px;
+}
+.block-hint[hidden] { display: none; }
+.block-hint .bh-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.block-hint .bh-text b { overflow-wrap: anywhere; }
+.block-hint .bh-text span { color: var(--muted); font-size: 11.5px; }
+.block-hint .close { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; }
 .site .site-info { flex: 1; min-width: 0; }
 .site .site-host { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .site .site-note { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

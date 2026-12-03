@@ -17,6 +17,8 @@ let helper = null; // ответ helperInfo: установлен ли помо�
 let helperUpdate = null; // ход обновления помощника: { state, version, error }
 let platform = null; // { os, arch }
 let tabHost = null; // сайт в текущей вкладке
+let tabId = null;
+let blockHint = null; // подсказка «сайт, похоже, заблокирован» для текущей вкладки
 let speed = null; // { down, up } байт/с
 // Порядок узлов на момент запуска замера: пока пинг приходит, строки не прыгают.
 const orderSnapshot = new Map();
@@ -368,6 +370,37 @@ function renderSite() {
   box.hidden = false;
 }
 
+// ---------- подсказка «сайт, похоже, заблокирован» ----------
+
+function renderBlockHint() {
+  const box = $('block-hint');
+  const h = blockHint;
+  if (!h || !state.settings.blockHints || (tabHost && h.host !== tabHost)) { box.hidden = true; return; }
+  const vpnOff = status.state !== 'on';
+  box.innerHTML = `<button class="icon-btn close" data-hint-dismiss title="${t('Скрыть')}" aria-label="${t('Скрыть')}">${ICON.x}</button>
+    <div class="bh-text"><b>${esc(t('{0} не открылся напрямую', siteDomain(h.host)))}</b>
+      <span>${esc(t('Похоже, сайт заблокирован у провайдера ({0}).', h.error))}</span></div>
+    <button class="btn primary small" data-hint-apply>${vpnOff ? t('Включить VPN и открыть') : t('Открыть через VPN')}</button>`;
+  box.hidden = false;
+}
+
+$('block-hint').addEventListener('click', (e) => {
+  if (e.target.closest('[data-hint-dismiss]')) {
+    blockHint = null;
+    renderBlockHint();
+    send('dismissBlockHint', { tabId }).catch(() => {});
+    return;
+  }
+  const b = e.target.closest('[data-hint-apply]');
+  if (!b) return;
+  busy(b, async () => {
+    const r = await send('applyBlockHint', { tabId });
+    blockHint = null;
+    renderBlockHint();
+    if (r.domain) toast(t('{0} открывается через VPN', r.domain));
+  });
+});
+
 async function setSiteRoute(route) {
   const r = siteRoute(tabHost);
   if (r.route === route) return;
@@ -651,6 +684,7 @@ function render() {
   renderHero();
   renderExtUpdate();
   renderSetup();
+  renderBlockHint();
   renderSite();
   renderReminder();
   renderList();
@@ -744,6 +778,7 @@ function fillSettings() {
   $('hide-dead').checked = s.hideDead !== false;
   $('quick-ping').checked = s.quickPing !== false;
   $('send-hwid').checked = s.sendHwid !== false;
+  $('block-hints').checked = !!s.blockHints;
   loadDevice();
   $('lang').value = s.lang || 'auto';
   renderRules();
@@ -1058,6 +1093,17 @@ $('rules-list').addEventListener('click', (e) => {
   const b = e.target.closest('[data-del-rule]');
   if (b) send('setSiteRule', { domain: b.dataset.delRule, route: null }).then(() => { renderRules(); }).catch(onError);
 });
+// Разрешение запрашиваем сразу по нажатию: Chrome показывает запрос только в ответ на действие пользователя.
+$('block-hints').addEventListener('change', async (e) => {
+  const box = e.target;
+  try {
+    if (box.checked) box.checked = await chrome.permissions.request({ permissions: ['webNavigation'] });
+    else await chrome.permissions.remove({ permissions: ['webNavigation'] });
+  } catch {
+    box.checked = false;
+  }
+});
+
 $('save-settings').addEventListener('click', async () => {
   const langBefore = state.settings.lang || 'auto';
   try {
@@ -1077,6 +1123,7 @@ $('save-settings').addEventListener('click', async () => {
         hideDead: $('hide-dead').checked,
         quickPing: $('quick-ping').checked,
         sendHwid: $('send-hwid').checked,
+        blockHints: $('block-hints').checked,
         lang: $('lang').value,
       },
     });
@@ -1095,7 +1142,7 @@ function withDefaults(settings) {
   return {
     mode: 'except', exceptList: '', onlyList: '', port: 10808, updateHours: 12, userAgent: DEFAULT_UA,
     sortByPing: true, showUnsupported: false, webrtcProtect: true, killSwitch: false, lang: 'auto', siteRules: {},
-    autoSwitch: true, hideDead: true, quickPing: true, sendHwid: true,
+    autoSwitch: true, hideDead: true, quickPing: true, sendHwid: true, blockHints: false,
     ...settings,
   };
 }
@@ -1105,10 +1152,11 @@ async function load() {
   const local = await chrome.storage.local.get({
     subs: [], manual: [], selectedId: null, latency: {}, settings: {}, remote: null, helperUpdate: null, extUpdate: null,
   });
-  const session = await chrome.storage.session.get({ status: { state: 'off' }, testing: null, notice: null });
+  const session = await chrome.storage.session.get({ status: { state: 'off' }, testing: null, notice: null, blockHints: {} });
   state = { ...local, settings: withDefaults(local.settings) };
   helperUpdate = local.helperUpdate;
   status = session.status;
+  blockHint = (session.blockHints || {})[tabId] || null;
   testing = session.testing && typeof session.testing === 'object' ? session.testing : null;
   syncStatsTimer();
   render();
@@ -1145,6 +1193,11 @@ function applyChanges(changes, area) {
       if (!!was !== !!testing || was?.group !== testing?.group) scheduleList();
     }
     if (changes.notice) showNotice(changes.notice.newValue);
+    if (changes.blockHints) {
+      blockHint = (changes.blockHints.newValue || {})[tabId] || null;
+      renderBlockHint();
+    }
+    if (changes.status) renderBlockHint();
     return;
   }
   if (area !== 'local') return;
@@ -1198,6 +1251,7 @@ async function readTab() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const u = new URL(tab?.url || '');
+    tabId = tab?.id ?? null;
     if (u.protocol === 'http:' || u.protocol === 'https:') tabHost = u.hostname.toLowerCase();
   } catch { /* нет вкладки или нет доступа — переключатель не показываем */ }
 }

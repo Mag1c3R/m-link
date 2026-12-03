@@ -6,6 +6,7 @@
 // Запуск: MLINK_TEST_HOME=<пустая папка> python3 tests/serve.py 8768, затем открыть /tests/e2e.html
 //   ?nohelper=1 — начать без помощника (включить: __stub.helperAvailable = true)
 //   ?os=win|mac|linux — какая система показывается в карточке установки
+//   ?nav=1 — есть разрешение webNavigation: __stub.navError({ url, error }) имитирует ошибку загрузки
 import { installChromeStub } from './chrome-stub.js';
 const q = new URLSearchParams(location.search);
 
@@ -16,6 +17,7 @@ window.fetch = (url, opts) => (String(url).includes('raw.githubusercontent.com')
   : realFetch(url, opts));
 
 const stub = await installChromeStub({
+  webNavigation: !!q.get('nav'),
   helperAvailable: !q.get('nohelper'),
   platform: { os: q.get('os') || 'mac', arch: q.get('arch') || 'arm64' },
   local: q.get('port') ? { settings: { port: Number(q.get('port')) } } : {},

@@ -1,5 +1,5 @@
 import { parseSubscription, parseUserInfo, parseProfileTitle, hashString } from './lib/parser.js';
-import { buildNodeConfig, buildPac, normalizeDomains, normalizeRules, DEFAULT_EXCEPT } from './lib/singbox.js';
+import { buildNodeConfig, buildPac, normalizeDomains, normalizeRules, routeForHost, siteDomain, DEFAULT_EXCEPT } from './lib/singbox.js';
 import { BRAND, compareVersions, sanitizePromo } from './config.js';
 import { t, tHelper, setLang, detectLang } from './lib/i18n.js';
 
@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS = {
   hideDead: true, // после замера скрывать серверы, которые не ответили
   quickPing: true, // при открытии popup обновлять пинг лучших серверов
   sendHwid: true, // передавать панели идентификатор устройства (HWID), как Happ
+  blockHints: false, // подсказывать, если сайт не открылся напрямую (нужно разрешение webNavigation)
   lang: 'auto', // auto | ru | en
 };
 
@@ -920,6 +921,7 @@ async function saveSettings(patch) {
   settings.hideDead = !!settings.hideDead;
   settings.quickPing = !!settings.quickPing;
   settings.sendHwid = !!settings.sendHwid;
+  settings.blockHints = !!settings.blockHints;
   settings.siteRules = normalizeRules(settings.siteRules);
   if (!['auto', 'ru', 'en'].includes(settings.lang)) settings.lang = 'auto';
   if (!['all', 'except', 'only'].includes(settings.mode)) settings.mode = DEFAULT_SETTINGS.mode;
@@ -946,6 +948,111 @@ async function setSiteRule(domain, route) {
   if (route === 'proxy' || route === 'direct') rules[key] = route;
   else delete rules[key];
   return saveSettings({ siteRules: rules });
+}
+
+// ---------- подсказка «сайт, похоже, заблокирован» ----------
+// Если страница не открылась напрямую с ошибкой, типичной для блокировки (сброс соединения, таймаут,
+// обрыв TLS), на значке этой вкладки появляется «!», а в popup — кнопка «Открыть через VPN».
+// Нужно необязательное разрешение webNavigation: его запрашивает переключатель в настройках.
+// Адреса никуда не отправляются, подсказки живут в памяти сессии и исчезают с вкладкой.
+
+const BLOCK_ERRORS = new Set([
+  'net::ERR_CONNECTION_RESET',
+  'net::ERR_CONNECTION_CLOSED',
+  'net::ERR_CONNECTION_TIMED_OUT',
+  'net::ERR_TIMED_OUT',
+  'net::ERR_EMPTY_RESPONSE',
+  'net::ERR_SSL_PROTOCOL_ERROR',
+  'net::ERR_QUIC_PROTOCOL_ERROR',
+  'net::ERR_HTTP2_PROTOCOL_ERROR',
+]);
+
+// Пойдёт ли сайт сейчас через VPN.
+function viaVpn(host, settings, status) {
+  if (status.state !== 'on') return false;
+  return routeForHost(host, { mode: settings.mode, domains: proxyDomains(settings), rules: normalizeRules(settings.siteRules) }).route === 'proxy';
+}
+
+async function getHints() {
+  const { blockHints } = await chrome.storage.session.get({ blockHints: {} });
+  return blockHints;
+}
+
+async function clearHint(tabId) {
+  const hints = await getHints();
+  if (!hints[tabId]) return;
+  delete hints[tabId];
+  await chrome.storage.session.set({ blockHints: hints });
+  try {
+    await chrome.action.setBadgeText({ tabId, text: null });
+    const color = await chrome.action.getBadgeBackgroundColor({});
+    await chrome.action.setBadgeBackgroundColor({ tabId, color });
+  } catch { /* вкладку уже закрыли */ }
+}
+
+async function onNavError(d) {
+  if (d.frameId !== 0 || !BLOCK_ERRORS.has(d.error)) return;
+  let host;
+  try {
+    const u = new URL(d.url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+    host = u.hostname.toLowerCase();
+  } catch { return; }
+  const state = await loadState();
+  if (!state.settings.blockHints) return;
+  const status = await getStatus();
+  if (status.state === 'connecting') return;
+  // Через VPN не открылось — это не блокировка у провайдера, а проблема сервера или сайта.
+  if (viaVpn(host, state.settings, status)) return;
+  if (routeForHost(host, { mode: 'all' }).by === 'local') return;
+  const { hintDismissed } = await chrome.storage.session.get({ hintDismissed: [] });
+  if (hintDismissed.includes(siteDomain(host))) return;
+  const hints = await getHints();
+  hints[d.tabId] = { host, error: d.error.replace(/^net::/, ''), at: Date.now() };
+  await chrome.storage.session.set({ blockHints: hints });
+  try {
+    await chrome.action.setBadgeBackgroundColor({ tabId: d.tabId, color: '#d97706' });
+    await chrome.action.setBadgeText({ tabId: d.tabId, text: '!' });
+  } catch { /* вкладку уже закрыли */ }
+}
+
+async function onNavDone(d) {
+  if (d.frameId !== 0) return;
+  const hints = await getHints();
+  if (hints[d.tabId]) await clearHint(d.tabId);
+}
+
+let watchingNav = false;
+function watchNavigation() {
+  if (watchingNav || !chrome.webNavigation) return;
+  watchingNav = true;
+  chrome.webNavigation.onErrorOccurred.addListener((d) => { onNavError(d).catch(() => {}); });
+  chrome.webNavigation.onCompleted.addListener((d) => { onNavDone(d).catch(() => {}); });
+}
+
+// «Открыть через VPN»: правило для сайта (если без него он идёт напрямую), подключение и перезагрузка вкладки.
+async function applyBlockHint(tabId) {
+  const hint = (await getHints())[tabId];
+  if (!hint) return { done: false };
+  const state = await loadState();
+  const domain = siteDomain(hint.host);
+  const base = routeForHost(hint.host, { mode: state.settings.mode, domains: proxyDomains(state.settings), rules: normalizeRules(state.settings.siteRules) });
+  if (base.route !== 'proxy') await setSiteRule(domain, 'proxy');
+  const status = await getStatus();
+  if (status.state !== 'on') await connect();
+  await clearHint(tabId);
+  try { await chrome.tabs.reload(tabId); } catch { /* вкладку закрыли */ }
+  return { done: true, domain };
+}
+
+async function dismissBlockHint(tabId) {
+  const hint = (await getHints())[tabId];
+  if (hint) {
+    const { hintDismissed } = await chrome.storage.session.get({ hintDismissed: [] });
+    await chrome.storage.session.set({ hintDismissed: [...new Set([...hintDismissed, siteDomain(hint.host)])].slice(-200) });
+  }
+  await clearHint(tabId);
+  return {};
 }
 
 async function selectNode(id) {
@@ -1197,7 +1304,14 @@ const handlers = {
   helperInfo: () => helperInfo(),
   updateHelper: () => updateHelper(),
   stats: () => connectionStats(),
+  applyBlockHint: (m) => applyBlockHint(m.tabId),
+  dismissBlockHint: (m) => dismissBlockHint(m.tabId),
 };
+
+// Слушатели должны регистрироваться сразу при запуске service worker, иначе события его не разбудят.
+watchNavigation();
+chrome.permissions.onAdded.addListener(() => watchNavigation());
+chrome.tabs.onRemoved.addListener((tabId) => { clearHint(tabId).catch(() => {}); });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   const fn = handlers[msg?.type];

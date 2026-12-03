@@ -2,7 +2,7 @@
 // Хранилище, будильники и прокси — в памяти; connectNative идёт через tests/serve.py к настоящему помощнику.
 // Управление из теста: window.__stub.helperAvailable, window.__stub.proxy, window.__stub.alarms.
 
-export async function installChromeStub({ helperAvailable = true, platform = { os: 'mac', arch: 'arm64' }, local = {}, session = {}, tabUrl = 'https://www.youtube.com/watch?v=1', uiLang = 'ru' } = {}) {
+export async function installChromeStub({ webNavigation = false, helperAvailable = true, platform = { os: 'mac', arch: 'arm64' }, local = {}, session = {}, tabUrl = 'https://www.youtube.com/watch?v=1', uiLang = 'ru' } = {}) {
   const manifest = await (await fetch('../extension/manifest.json')).json();
   const stub = { helperAvailable, proxy: null, webrtc: null, alarms: {}, badge: {}, ports: 0, tabUrl };
   const clone = (v) => (v === undefined ? undefined : structuredClone(v));
@@ -143,15 +143,37 @@ export async function installChromeStub({ helperAvailable = true, platform = { o
         },
       },
     },
-    tabs: { query: async () => [{ id: 1, url: stub.tabUrl }] },
+    tabs: {
+      query: async () => [{ id: 1, url: stub.tabUrl }],
+      reload: async (id) => { stub.reloaded = [...(stub.reloaded || []), id]; },
+      onRemoved: event(),
+    },
+    permissions: {
+      onAdded: event(),
+      request: async () => true,
+      remove: async () => true,
+    },
     i18n: { getUILanguage: () => uiLang },
     action: {
-      setBadgeText: async ({ text }) => { stub.badge.text = text; },
-      setBadgeBackgroundColor: async ({ color }) => { stub.badge.color = color; },
+      // Значок для отдельной вкладки храним в stub.tabBadge[tabId].
+      setBadgeText: async ({ tabId, text }) => {
+        if (tabId == null) stub.badge.text = text;
+        else (stub.tabBadge ??= {})[tabId] = { ...stub.tabBadge?.[tabId], text };
+      },
+      setBadgeBackgroundColor: async ({ tabId, color }) => {
+        if (tabId == null) stub.badge.color = color;
+        else (stub.tabBadge ??= {})[tabId] = { ...stub.tabBadge?.[tabId], color };
+      },
+      getBadgeBackgroundColor: async () => stub.badge.color || '#64748b',
       setTitle: async ({ title }) => { stub.badge.title = title; },
       setIcon: async ({ path }) => { stub.badge.icon = path; },
     },
   };
+  if (webNavigation) {
+    window.chrome.webNavigation = { onErrorOccurred: event(), onCompleted: event() };
+    stub.navError = (d) => window.chrome.webNavigation.onErrorOccurred.fire({ tabId: 1, frameId: 0, ...d });
+    stub.navDone = (d) => window.chrome.webNavigation.onCompleted.fire({ tabId: 1, frameId: 0, ...d });
+  }
   stub.fireAlarm = (name) => onAlarm.fire({ name });
   stub.fireInstalled = () => onInstalled.fire({ reason: 'install' });
   window.__stub = stub;
