@@ -452,6 +452,42 @@ function renderReminder() {
   box.hidden = false;
 }
 
+// ---------- пинг групп «Авто» ----------
+// Группу отдельно не меряем: показываем пинг её самого быстрого сервера. Серверы группы есть и в общем
+// списке; ищем их по всем параметрам, потому что адрес и порт у разных серверов часто совпадают.
+
+function sortKeys(v) {
+  if (Array.isArray(v)) return v.map(sortKeys);
+  if (!v || typeof v !== 'object') return v;
+  return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])]));
+}
+const outboundKey = ({ tag, ...rest }) => JSON.stringify(sortKeys(rest));
+
+let memberIndex = { subs: null, manual: null, ids: new Map() };
+function groupMemberIds(group) {
+  if (memberIndex.subs !== state.subs || memberIndex.manual !== state.manual) {
+    const nodes = allNodes();
+    const groups = nodes.filter((n) => n.members);
+    const byKey = new Map();
+    if (groups.length) for (const n of nodes) if (n.outbound && !n.members) byKey.set(outboundKey(n.outbound), n.id);
+    memberIndex = {
+      subs: state.subs,
+      manual: state.manual,
+      ids: new Map(groups.map((g) => [g.id, g.members.map((m) => byKey.get(outboundKey(m)))])),
+    };
+  }
+  return memberIndex.ids.get(group.id) || [];
+}
+
+function nodePing(n) {
+  if (!n.members) return state.latency[n.id];
+  const all = groupMemberIds(n).map((id) => state.latency[id]);
+  const alive = all.filter((ms) => ms > 0);
+  if (alive.length) return Math.min(...alive);
+  // «Нет» — только когда проверены все серверы группы и не ответил ни один.
+  return all.length && all.every((ms) => ms < 0) ? -1 : undefined;
+}
+
 // ---------- список узлов ----------
 
 function nodeRow(n, canDelete, groupId) {
@@ -461,8 +497,8 @@ function nodeRow(n, canDelete, groupId) {
       <span class="node-name">${esc(n.name)}</span>
     </div>`;
   }
-  const ms = state.latency[n.id];
-  const waiting = ms == null && isTesting(groupId) && !n.unsupported && !n.members;
+  const ms = nodePing(n);
+  const waiting = ms == null && isTesting(groupId) && !n.unsupported;
   const sel = n.id === state.selectedId;
   const cls = ['node', sel && 'selected', sel && status.state === 'on' && 'active', n.unsupported && 'unsupported']
     .filter(Boolean).join(' ');
@@ -636,10 +672,9 @@ function scheduleList() {
 }
 
 // Меняет пинг в одной строке, не трогая остальной список.
-function patchPing(id) {
+function patchPing(id, ms = state.latency[id]) {
   const cell = rowById.get(id)?.querySelector('.ping');
   if (!cell) return;
-  const ms = state.latency[id];
   if (ms == null) {
     if (!cell.classList.contains('wait')) { cell.className = 'ping'; cell.textContent = ''; }
     return;
@@ -1214,6 +1249,7 @@ function applyChanges(changes, area) {
       if (changed.length > 150) list = true;
       else {
         for (const id of changed) patchPing(id);
+        for (const n of allNodes()) if (n.members) patchPing(n.id, nodePing(n));
         if (!frozen && changed.length) list = true; // порядок или видимость могли измениться
       }
     } else if (key === 'selectedId') {
