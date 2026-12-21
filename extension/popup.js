@@ -1,6 +1,7 @@
 import { BRAND, sanitizePromo, compareVersions } from './config.js';
 import { t, setLang, detectLang, getLang, translateDom } from './lib/i18n.js';
 import { routeForHost, siteDomain, normalizeDomains, normalizeRules } from './lib/singbox.js';
+import { groupServers } from './lib/groups.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -456,24 +457,14 @@ function renderReminder() {
 // Группу отдельно не меряем: показываем пинг её самого быстрого сервера. Серверы группы есть и в общем
 // списке; ищем их по всем параметрам, потому что адрес и порт у разных серверов часто совпадают.
 
-function sortKeys(v) {
-  if (Array.isArray(v)) return v.map(sortKeys);
-  if (!v || typeof v !== 'object') return v;
-  return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])]));
-}
-const outboundKey = ({ tag, ...rest }) => JSON.stringify(sortKeys(rest));
-
 let memberIndex = { subs: null, manual: null, ids: new Map() };
 function groupMemberIds(group) {
   if (memberIndex.subs !== state.subs || memberIndex.manual !== state.manual) {
-    const nodes = allNodes();
-    const groups = nodes.filter((n) => n.members);
-    const byKey = new Map();
-    if (groups.length) for (const n of nodes) if (n.outbound && !n.members) byKey.set(outboundKey(n.outbound), n.id);
+    const servers = groupServers(allNodes());
     memberIndex = {
       subs: state.subs,
       manual: state.manual,
-      ids: new Map(groups.map((g) => [g.id, g.members.map((m) => byKey.get(outboundKey(m)))])),
+      ids: new Map([...servers].map(([id, list]) => [id, list.map((x) => x.id)])),
     };
   }
   return memberIndex.ids.get(group.id) || [];
@@ -536,7 +527,7 @@ function visibleNodes(nodes, groupId) {
   if (!s.showUnsupported) list = list.filter(({ n }) => !n.unsupported || n.id === state.selectedId);
   // Недоступные скрываем только после замера (во время него строки стоят на месте) и не при поиске:
   // если человек ищет конкретный сервер, он должен его найти.
-  if (hidesDead(groupId)) list = list.filter(({ n }) => !(state.latency[n.id] < 0) || n.id === state.selectedId);
+  if (hidesDead(groupId)) list = list.filter(({ n }) => !(nodePing(n) < 0) || n.id === state.selectedId);
   list = list.filter(({ n }) => n.info || matches(n));
   const snap = isTesting(groupId) ? orderSnapshot.get(groupId) : null;
   if (snap) {
@@ -565,7 +556,7 @@ function hidesDead(groupId) {
 function countText(nodes, groupId) {
   const bad = nodes.filter((n) => n.unsupported).length;
   const usable = nodes.filter((n) => !n.unsupported && !n.info);
-  const dead = hidesDead(groupId) ? usable.filter((n) => state.latency[n.id] < 0 && n.id !== state.selectedId).length : 0;
+  const dead = hidesDead(groupId) ? usable.filter((n) => nodePing(n) < 0 && n.id !== state.selectedId).length : 0;
   return t('{0} узл.', usable.length - dead)
     + (dead ? t(' (+{0} недоступны)', dead) : '')
     + (bad && !state.settings.showUnsupported ? t(' (+{0} не поддерж.)', bad) : '');

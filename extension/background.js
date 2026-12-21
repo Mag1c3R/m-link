@@ -1,5 +1,6 @@
 import { parseSubscription, parseUserInfo, parseProfileTitle, hashString } from './lib/parser.js';
 import { buildNodeConfig, buildPac, normalizeDomains, normalizeRules, routeForHost, siteDomain, DEFAULT_EXCEPT } from './lib/singbox.js';
+import { groupServers } from './lib/groups.js';
 import { BRAND, compareVersions, sanitizePromo } from './config.js';
 import { t, tHelper, setLang, detectLang } from './lib/i18n.js';
 
@@ -631,7 +632,8 @@ async function tidyAfterNodesChange() {
   const state = await loadState();
   const nodes = allNodes(state);
   const ids = new Set(nodes.map((n) => n.id));
-  const latency = Object.fromEntries(Object.entries(state.latency).filter(([id]) => ids.has(id)));
+  const measured = new Set([...ids, ...[...groupServers(nodes).values()].flat().map((n) => n.id)]);
+  const latency = Object.fromEntries(Object.entries(state.latency).filter(([id]) => measured.has(id)));
   const patch = { latency };
   // Если узел ещё не выбран, выбираем первый рабочий (обычно это группа «Авто»).
   if (!state.selectedId || !ids.has(state.selectedId)) {
@@ -774,14 +776,19 @@ async function removeManual(id) {
 
 let testingNow = false;
 
+// Что мерить: сами узлы, а вместо групп «Авто» — их серверы, каждый по одному разу.
+function testTargets(nodes, servers) {
+  const list = nodes.filter(usable).flatMap((n) => (n.members ? servers.get(n.id) || [] : [n]));
+  return [...new Map(list.map((n) => [n.id, n])).values()];
+}
+
 async function testLatency(group) {
   const state = await loadState();
   let nodes;
   if (group === 'manual') nodes = state.manual;
   else if (group) nodes = state.subs.find((s) => s.id === group)?.nodes || [];
   else nodes = allNodes(state);
-  // Группы «Авто» сами выбирают лучший узел внутри sing-box, отдельно их не меряем.
-  nodes = nodes.filter((n) => usable(n) && !n.members);
+  nodes = testTargets(nodes, groupServers(allNodes(state)));
   if (!nodes.length) return { results: {} };
   return testNodes(group, nodes, false);
 }
@@ -794,14 +801,19 @@ async function quickTest() {
   if (!state.settings.quickPing) return { skipped: true };
   const { quickAt } = await chrome.storage.session.get({ quickAt: 0 });
   if (Date.now() - quickAt < 5 * 60e3) return { skipped: true };
-  const nodes = allNodes(state).filter((n) => usable(n) && !n.members);
+  const all = allNodes(state);
+  const servers = groupServers(all);
+  const nodes = testTargets(all, servers);
   if (!nodes.length) return { skipped: true };
   await chrome.storage.session.set({ quickAt: Date.now() });
   const lat = state.latency;
-  let pick = nodes.filter((n) => lat[n.id] > 0).sort((a, b) => lat[a.id] - lat[b.id]).slice(0, 20);
-  if (!pick.length) pick = nodes.slice(0, 20);
-  const selected = nodes.find((n) => n.id === state.selectedId);
-  if (selected && !pick.includes(selected)) pick.unshift(selected);
+  const best = (list) => {
+    const alive = list.filter((n) => lat[n.id] > 0).sort((a, b) => lat[a.id] - lat[b.id]);
+    return (alive.length ? alive : list).slice(0, 20);
+  };
+  const selected = all.find((n) => n.id === state.selectedId && usable(n));
+  // У выбранной группы «Авто» перемеряем её лучшие серверы.
+  const pick = testTargets([...(selected?.members ? best(servers.get(selected.id)) : selected ? [selected] : []), ...best(nodes)], servers);
   return testNodes('quick', pick, true);
 }
 
