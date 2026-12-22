@@ -1,7 +1,7 @@
 import { BRAND, sanitizePromo, compareVersions } from './config.js';
 import { t, setLang, detectLang, getLang, translateDom } from './lib/i18n.js';
 import { routeForHost, siteDomain, normalizeDomains, normalizeRules } from './lib/singbox.js';
-import { groupServers } from './lib/groups.js';
+import { groupServers, groupPing } from './lib/groups.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -471,12 +471,7 @@ function groupMemberIds(group) {
 }
 
 function nodePing(n) {
-  if (!n.members) return state.latency[n.id];
-  const all = groupMemberIds(n).map((id) => state.latency[id]);
-  const alive = all.filter((ms) => ms > 0);
-  if (alive.length) return Math.min(...alive);
-  // «Нет» — только когда проверены все серверы группы и не ответил ни один.
-  return all.length && all.every((ms) => ms < 0) ? -1 : undefined;
+  return n.members ? groupPing(groupMemberIds(n), state.latency) : state.latency[n.id];
 }
 
 // ---------- список узлов ----------

@@ -25,3 +25,12 @@ export function groupServers(nodes) {
   };
   return new Map(groups.map((g) => [g.id, g.members.map(server)]));
 }
+
+// Пинг группы — пинг её самого быстрого сервера. -1, только когда проверены все серверы и не ответил ни один;
+// undefined — пока неизвестно.
+export function groupPing(ids, latency) {
+  const all = ids.map((id) => latency[id]);
+  const alive = all.filter((ms) => ms > 0);
+  if (alive.length) return Math.min(...alive);
+  return all.length && all.every((ms) => ms < 0) ? -1 : undefined;
+}

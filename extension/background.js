@@ -1,6 +1,6 @@
 import { parseSubscription, parseUserInfo, parseProfileTitle, hashString } from './lib/parser.js';
 import { buildNodeConfig, buildPac, normalizeDomains, normalizeRules, routeForHost, siteDomain, DEFAULT_EXCEPT } from './lib/singbox.js';
-import { groupServers } from './lib/groups.js';
+import { groupServers, groupPing } from './lib/groups.js';
 import { BRAND, compareVersions, sanitizePromo } from './config.js';
 import { t, tHelper, setLang, detectLang } from './lib/i18n.js';
 
@@ -435,7 +435,8 @@ async function tryReconnect() {
 
 // ---------- автозамена сервера ----------
 // Раз в минуту проверяем запросом через ядро, что сервер отвечает. Два провала подряд при работающем
-// интернете — переключаемся на следующий сервер по пингу. Группы «Авто» делают это сами внутри sing-box.
+// интернете — переключаемся на следующий сервер по пингу. Внутри группы «Авто» замену ищет сам sing-box, и ему нужно
+// время перебрать серверы, поэтому группу считаем мёртвой только после четырёх провалов с паузами.
 
 const HEALTH_MAX_SWITCHES = 5;
 const health = { fails: 0, switches: 0, tried: new Set(), timer: null, busy: false };
@@ -467,7 +468,7 @@ async function probe(direct) {
 async function checkHealth() {
   if (health.busy || connectBusy || !coreActive) return;
   const status = await getStatus();
-  if (status.state !== 'on' || status.group) return;
+  if (status.state !== 'on') return;
   const { settings } = await chrome.storage.local.get({ settings: {} });
   if (settings.autoSwitch === false) return;
   health.busy = true;
@@ -476,9 +477,9 @@ async function checkHealth() {
     if (!c.features.has('probe')) return; // старый помощник: без автозамены
     if ((await probe(false)) > 0) { health.fails = 0; return; }
     health.fails++;
-    if (health.fails < 2) {
+    if (health.fails < (status.group ? 4 : 2)) {
       clearTimeout(health.timer);
-      health.timer = setTimeout(checkHealth, 2000);
+      health.timer = setTimeout(checkHealth, status.group ? 10000 : 2000);
       return;
     }
     // Сервер не отвечает. Если не отвечает и интернет напрямую, сервер ни при чём — ждём.
@@ -496,8 +497,10 @@ async function checkHealth() {
 function pickNextNode(state, failedId) {
   const sub = state.subs.find((x) => (x.nodes || []).some((n) => n.id === failedId));
   const pool = sub ? sub.nodes : state.manual.some((n) => n.id === failedId) ? state.manual : allNodes(state);
-  const ok = (n) => usable(n) && !n.members && !health.tried.has(n.id) && !(state.latency[n.id] < 0);
-  const rank = (n) => (state.latency[n.id] > 0 ? state.latency[n.id] : 1e6);
+  const servers = groupServers(allNodes(state));
+  const ping = (n) => (n.members ? groupPing(servers.get(n.id).map((x) => x.id), state.latency) : state.latency[n.id]);
+  const ok = (n) => usable(n) && !health.tried.has(n.id) && !(ping(n) < 0);
+  const rank = (n) => ping(n) ?? 1e6;
   const pick = (list) => list.map((n, i) => ({ n, i })).filter(({ n }) => ok(n))
     .sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i)[0]?.n;
   return pick(pool) || pick(allNodes(state));
@@ -506,9 +509,13 @@ function pickNextNode(state, failedId) {
 async function switchServer(status) {
   const state = await loadState();
   health.tried.add(status.nodeId);
-  const { latency } = await chrome.storage.local.get({ latency: {} });
-  await chrome.storage.local.set({ latency: { ...latency, [status.nodeId]: -1 } });
-  const next = health.switches < HEALTH_MAX_SWITCHES ? pickNextNode({ ...state, latency: { ...latency, [status.nodeId]: -1 } }, status.nodeId) : null;
+  const latency = await readLatency();
+  // У группы своего замера нет: её пинг складывается из серверов, а какие из них живы, мы здесь не знаем.
+  if (!status.group) {
+    latency[status.nodeId] = -1;
+    await chrome.storage.local.set({ latency });
+  }
+  const next = health.switches < HEALTH_MAX_SWITCHES ? pickNextNode({ ...state, latency }, status.nodeId) : null;
   if (!next) {
     stopHealth();
     await chrome.storage.session.set({ notice: {
@@ -783,6 +790,8 @@ function testTargets(nodes, servers) {
 }
 
 async function testLatency(group) {
+  // Кнопку нажали во время быстрого замера: дожидаемся его, а не отвечаем ошибкой.
+  if (quickRun) await quickRun.catch(() => {});
   const state = await loadState();
   let nodes;
   if (group === 'manual') nodes = state.manual;
@@ -795,6 +804,8 @@ async function testLatency(group) {
 
 // Быстрый пинг при открытии popup: выбранный сервер и двадцать лучших по прошлому замеру.
 // Старые значения остаются на экране, пока не придут новые.
+let quickRun = null;
+
 async function quickTest() {
   if (testingNow) return { skipped: true };
   const state = await loadState();
@@ -814,7 +825,9 @@ async function quickTest() {
   const selected = all.find((n) => n.id === state.selectedId && usable(n));
   // У выбранной группы «Авто» перемеряем её лучшие серверы.
   const pick = testTargets([...(selected?.members ? best(servers.get(selected.id)) : selected ? [selected] : []), ...best(nodes)], servers);
-  return testNodes('quick', pick, true);
+  if (testingNow) return { skipped: true };
+  quickRun = testNodes('quick', pick, true);
+  try { return await quickRun; } finally { quickRun = null; }
 }
 
 async function testNodes(group, nodes, quick) {
